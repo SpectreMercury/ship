@@ -1,0 +1,10 @@
+{
+  "name": "ship",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Check a commit locally, push it and deploy it to your own server, without CI minutes",
+  "type": "module",
+  "bin": { "ship": "ship.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
