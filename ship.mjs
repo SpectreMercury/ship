@@ -269,7 +269,7 @@ async function release(config, sha, o) {
   if (live === sha) console.log(yellow('This commit is already live; it will be deployed again.'));
   console.log(bold(`\n${config.name}: ${live ? live.slice(0, 7) : 'unknown'} → ${sha.slice(0, 7)}`));
   const known = live && run('git', ['cat-file', '-e', `${live}^{commit}`]).code === 0;
-  if (live !== sha) console.log(git('log', '--format=  %h %an  %s', '-40', known ? `${live}..${sha}` : `${sha}~1..${sha}`));
+  if (live !== sha) console.log('  ' + git('log', '--format=  %h %an  %s', '-40', known ? `${live}..${sha}` : `${sha}~1..${sha}`));
   const unpushed = git('rev-list', '--count', `${base}..${sha}`);
   if (unpushed !== '0') console.log(yellow(`  ${unpushed} commit(s) will be pushed to origin/${config.branch}`));
   if (git('status', '--porcelain')) console.log(yellow('  Uncommitted changes in this folder are NOT part of the release.'));
@@ -294,7 +294,7 @@ async function status(config) {
   if (!live) return console.log('The server has no record of a finished release.');
   console.log(`live:   ${git('log', '-1', '--format=%h  %s  (%cr)', live)}`);
   const waiting = git('log', '--format=  %h %an  %s', `${live}..${base}`);
-  console.log(waiting ? `waiting on origin/${config.branch}:\n${waiting}` : green(`origin/${config.branch} is live`));
+  console.log(waiting ? `waiting on origin/${config.branch}:\n  ${waiting}` : green(`origin/${config.branch} is live`));
 }
 
 function parseArgs(argv) {
@@ -320,7 +320,10 @@ async function main() {
   const command = commands.includes(o._[0]) ? o._.shift() : 'release';
   if (o.help || command === 'help') return console.log(HELP);
   if (o._.length > 1) stop(`too many arguments\n\n${HELP}`);
-  if (command === 'release' && o.only) stop('--only is for "ship check"');
+  // An option that does not apply must never fall through to a real release.
+  const allowed = { only: ['check'], fresh: ['check', 'release'], dryRun: ['rollback'], yes: ['release', 'rollback'], 'skip-checks': ['release'] };
+  for (const [k, where] of Object.entries(allowed)) if (o[k] && !where.includes(command))
+    stop(`--${k === 'dryRun' ? 'dry-run' : k} does not work with ${command === 'release' ? 'a release' : `"ship ${command}"`}`);
   process.chdir(git('rev-parse', '--show-toplevel'));
   if (command === 'init') {
     if (existsSync(CONFIG)) stop(`${CONFIG} already exists`);
