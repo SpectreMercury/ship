@@ -15,7 +15,7 @@ Check a commit on your own machine, push it, and deploy it to your own server. N
 ## Install
 
 ```
-git clone <this repository> ~/ship
+git clone https://github.com/SpectreMercury/ship.git ~/ship
 ln -s ~/ship/ship.mjs ~/.local/bin/ship     # any folder on your PATH
 ```
 
@@ -42,6 +42,8 @@ Only committed work is released, and a commit must contain the latest `origin/ma
 ## Targets
 
 Each cloud uses its own official CLI, which you install and sign in to yourself. ship never handles cloud credentials.
+
+> **Status:** Google Cloud is used in production, and the SSH deploy itself is tested on a real systemd server. AWS, Azure, Alibaba Cloud and Tencent Cloud are **experimental**: tested against stand-ins for their CLIs, not yet on real accounts. Reports are welcome.
 
 | Server | `target` | Needs |
 | --- | --- | --- |
