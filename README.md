@@ -1,11 +1,29 @@
 # ship
 
+[![test](https://github.com/SpectreMercury/ship/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/SpectreMercury/ship/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node 20+](https://img.shields.io/badge/node-%E2%89%A5%2020-339933?logo=nodedotjs&logoColor=white)
+![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
+
 Check a commit on your own machine, push it, and deploy it to your own server. No CI minutes, no third-party packages.
 
 - **Clean checks.** Lanes run in parallel in a clean copy of the commit, with throw-away Docker services. A retry repeats only the lanes that failed.
 - **Deploys that survive you.** The deploy runs on the server as a systemd job. Close the laptop, then `ship follow` to reattach.
 - **Security checks.** Secrets in unpushed commits stop the release, and dependencies are checked for known vulnerabilities.
 - **Any server.** Plain SSH, AWS, Google Cloud, Azure, Alibaba Cloud and Tencent Cloud.
+
+<p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/aws-dark.svg"><img src="assets/aws-light.svg" alt="AWS" height="28"></picture>
+  &nbsp;&nbsp;
+  <img src="assets/googlecloud.svg" alt="Google Cloud" height="28">
+  &nbsp;&nbsp;
+  <img src="assets/azure.svg" alt="Azure" height="28">
+  &nbsp;&nbsp;
+  <img src="assets/alibabacloud.svg" alt="Alibaba Cloud" height="28">
+  &nbsp;&nbsp;
+  <img src="assets/tencentcloud.svg" alt="Tencent Cloud" height="28">
+</p>
 
 ## Requirements
 
@@ -48,11 +66,11 @@ Each cloud uses its own official CLI, which you install and sign in to yourself.
 | Server | `target` | Needs |
 | --- | --- | --- |
 | Any | `{ type: 'ssh', host: 'user@server' }` | `ssh` |
-| AWS | `{ type: 'aws', instance: 'i-…', user: 'ubuntu', region: '…' }` | `aws` and its Session Manager plugin |
-| Google Cloud | `{ type: 'gcp', instance: '…', zone: '…', project: '…' }` | `gcloud` |
-| Azure | `{ type: 'azure', instance: '…', resourceGroup: '…' }` | `az` with the `ssh` extension |
-| Alibaba Cloud | `{ type: 'aliyun', instance: 'i-…', region: '…', user: 'root' }` | `aliyun` |
-| Tencent Cloud | `{ type: 'tencent', instance: 'ins-…', region: '…', user: 'ubuntu' }` | `tccli` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/aws-dark.svg"><img src="assets/aws-light.svg" alt="" height="16"></picture> AWS | `{ type: 'aws', instance: 'i-…', user: 'ubuntu', region: '…' }` | `aws` and its Session Manager plugin |
+| <img src="assets/googlecloud.svg" alt="" height="16"> Google Cloud | `{ type: 'gcp', instance: '…', zone: '…', project: '…' }` | `gcloud` |
+| <img src="assets/azure.svg" alt="" height="16"> Azure | `{ type: 'azure', instance: '…', resourceGroup: '…' }` | `az` with the `ssh` extension |
+| <img src="assets/alibabacloud.svg" alt="" height="16"> Alibaba Cloud | `{ type: 'aliyun', instance: 'i-…', region: '…', user: 'root' }` | `aliyun` |
+| <img src="assets/tencentcloud.svg" alt="" height="16"> Tencent Cloud | `{ type: 'tencent', instance: 'ins-…', region: '…', user: 'ubuntu' }` | `tccli` |
 
 How each one connects:
 
@@ -69,7 +87,7 @@ For AWS, Azure, Alibaba Cloud and Tencent Cloud, the server's host key is accept
 
 - **Secrets.** Before every push, ship searches each unpushed commit for private keys, cloud and API keys, and files such as `.env`. A hit stops the release and is reported without printing the secret. Values that merely look like secrets are warnings. It recognises common formats, not every possible secret.
 - **False alarms.** Put `ship:allow-secret` on the line, or list paths in `security.ignore`.
-- **Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to osv.dev. The default is to warn; `security.audit` can be `'block'` or `false`.
+- **Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to osv.dev. Every run asks for the current advisories, so a vulnerability published today is found today. The default is to warn; with `security.audit: 'block'` any known vulnerability stops the release before the push, and `false` turns the scan off.
 - **One deploy at a time.** The server holds a lock per project, so two people cannot deploy or roll back at once.
 
 Good to know:
@@ -85,4 +103,4 @@ Good to know:
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The cloud logos are trademarks of their owners; see [assets/NOTICE](assets/NOTICE).
