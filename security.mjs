@@ -64,3 +64,34 @@ export function scanDiff(diff, ignore = []) {
 /** Lock files that the vulnerability scan understands. */
 export const isLockfile = (path) => !/(?:^|\/)(?:node_modules|vendor)\//.test(path) &&
   /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|go\.mod|Cargo\.lock|requirements\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock)$/.test(path);
+
+export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'unknown'];
+const LABEL = { CRITICAL: 'critical', HIGH: 'high', MODERATE: 'medium', MEDIUM: 'medium', LOW: 'low' };
+const fromScore = (s) => (s >= 9 ? 'critical' : s >= 7 ? 'high' : s >= 4 ? 'medium' : s > 0 ? 'low' : 'unknown');
+
+/**
+ * The advisories in `osv-scanner --format json` output, worst first. `mode` is
+ * security.audit: 'high' blocks high and critical, 'block' everything, 'warn'
+ * nothing. Advisories named in `allow`, by any of their ids, never block.
+ */
+export function rateAdvisories(report, mode, allow = []) {
+  const allowed = new Set(allow.map((id) => id.toUpperCase()));
+  const found = [];
+  for (const { source, packages } of report.results) for (const { package: pkg, groups = [], vulnerabilities = [] } of packages) for (const g of groups) {
+    const ids = [...new Set([...g.ids, ...(g.aliases ?? [])])];
+    const details = vulnerabilities.filter((v) => g.ids.includes(v.id));
+    // Databases disagree or leave the rating out, so the worst one counts. A malicious package has no rating at all.
+    const ratings = [fromScore(Number(g.max_severity)), ...details.map((v) => LABEL[String(v.database_specific?.severity).toUpperCase()] ?? 'unknown')];
+    if (ids.some((id) => id.startsWith('MAL-'))) ratings.push('critical');
+    const severity = SEVERITIES.find((s) => ratings.includes(s));
+    const fixed = details.flatMap((v) => v.affected ?? []).filter((a) => a.package?.name === pkg.name)
+      .flatMap((a) => a.ranges ?? []).filter((r) => r.type !== 'GIT').flatMap((r) => r.events ?? []).flatMap((e) => e.fixed ?? []);
+    const exempt = ids.some((id) => allowed.has(id.toUpperCase()));
+    found.push({
+      file: source.path.replace(/^\/src\//, ''), name: pkg.name, version: pkg.version, severity, fixed: [...new Set(fixed)], allowed: exempt,
+      id: ids.find((id) => id.startsWith('GHSA-')) ?? ids[0],
+      block: !exempt && (mode === 'block' || (mode === 'high' && ['critical', 'high'].includes(severity))),
+    });
+  }
+  return found.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+}

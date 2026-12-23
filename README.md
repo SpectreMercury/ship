@@ -128,7 +128,8 @@ If any step fails, the release stops there.
 | `deploy.success` | Required. The exact line the last script prints when everything worked. |
 | `deploy.deployedShaFile` | A file on the server where your deploy script writes the live commit. `ship status` needs it. |
 | `smoke`, `rollback` | Optional scripts, also run on the server. |
-| `security.audit` | `'warn'` (default), `'block'` or `false`. |
+| `security.audit` | Which vulnerable dependencies stop a release: `'high'` (default) for high and critical ones, `'block'` for any, `'warn'` for none. `false` turns the scan off. |
+| `security.allow` | Advisory ids (`GHSA-…`, `CVE-…`, `GO-…`) that never stop a release, for vulnerabilities that do not affect you. |
 | `security.ignore` | Paths that the secret scan skips. |
 | `security.secrets` | `false` turns the secret scan off. |
 
@@ -170,7 +171,9 @@ For AWS, Azure, Alibaba Cloud and Tencent Cloud, the server's host key is accept
 
 **Secrets.** Before every push, ship searches each unpushed commit for private keys, cloud and API keys, and files such as `.env`. A hit stops the release and is reported without printing the secret. Values that merely look like secrets are warnings. ship recognises common formats, not every possible secret. For a false alarm, put `ship:allow-secret` on the line or list the path in `security.ignore`.
 
-**Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to [osv.dev](https://osv.dev). Every run asks for the current advisories. By default a known vulnerability is a warning; with `security.audit: 'block'` it stops the release before the push.
+**Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to [osv.dev](https://osv.dev). Every run asks for the current advisories. A high or critical vulnerability (CVSS 7.0 or more) or a malicious package stops the release before the push; anything lower, or not rated yet, is a warning. `security.audit` changes that limit.
+
+ship compares versions only. It cannot tell whether your code uses the vulnerable part, so list the advisories that do not affect you in `security.allow`. If the scan cannot run, for example because Docker is not running, ship prints a warning and continues; only `security.audit: 'block'` stops then too.
 
 **One deploy at a time.** The server holds a lock per project, so two people cannot deploy or roll back at once.
 

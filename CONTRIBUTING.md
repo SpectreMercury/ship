@@ -31,7 +31,7 @@ There is nothing to install or build. The tests need git and OpenSSH, and never 
 | `ship.mjs` | The command line: everything that starts processes or uses the network. |
 | `lib.mjs` | Config validation and the scripts sent to the server. |
 | `targets.mjs` | How to reach a server on each cloud. |
-| `security.mjs` | Secret detection. |
+| `security.mjs` | Secret detection and the rating of vulnerabilities. |
 
 Please keep to these rules:
 

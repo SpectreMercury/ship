@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bundle, fill, fillEnv, parsePoll, pollLine, sha256, startLine, validateConfig } from './lib.mjs';
 import { lookupCommand, parseAddress, sshCommand } from './targets.mjs';
-import { ALLOW, isLockfile, scanDiff } from './security.mjs';
+import { ALLOW, isLockfile, rateAdvisories, scanDiff } from './security.mjs';
 
 const CONFIG = 'ship.config.mjs';
 const CACHE = process.env.SHIP_CACHE ?? join(homedir(), '.cache/ship');
@@ -186,11 +186,11 @@ A false alarm: put "${ALLOW}" on the line or list the path in security.ignore.`)
 
 /** Known vulnerabilities in the lock files, from osv.dev. */
 async function audit(config, sha) {
-  const mode = config.security?.audit ?? 'warn';
+  const mode = config.security?.audit ?? 'high';
   if (!mode) return;
   const files = diffGit('ls-tree', '-r', '-z', '--name-only', sha).split('\0').filter(isLockfile);
   if (!files.length) return;
-  const unavailable = (why) => (mode === 'block' ? stop(`dependency scan could not run: ${why}`) : console.log(yellow(`! dependency scan skipped: ${why}`)));
+  const unavailable = (why) => (mode === 'block' ? stop(`dependency scan could not run: ${why}`) : console.log(yellow(`! dependencies were NOT checked for vulnerabilities: ${why}`)));
   if (spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 20_000 }).status !== 0) return unavailable('Docker is not running');
   const dir = join(CACHE, 'audit', `${config.name}-${process.pid}`);
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -199,16 +199,23 @@ async function audit(config, sha) {
   cleanups.push(() => run('docker', ['rm', '-f', name]));
   // Copied in, not mounted: the Docker machine may not see this folder.
   const docker = (...a) => spawnSync('docker', a, { encoding: 'utf8', maxBuffer: 1 << 28, timeout: 180_000 });
-  let r = docker('create', '--name', name, OSV, 'scan', 'source', ...files.map((f) => `--lockfile=/src/${f}`));
+  let r = docker('create', '--name', name, OSV, 'scan', 'source', '--format', 'json', ...files.map((f) => `--lockfile=/src/${f}`));
   if (!r.error && r.status === 0) r = docker('cp', `${dir}/.`, `${name}:/src`);
   if (!r.error && r.status === 0) r = docker('start', '--attach', name);
   else if (!r.error) return unavailable(r.stderr.trim().split('\n').at(-1));
   if (r.error) return unavailable(r.error.message);
   if (r.status === 0) return console.log(green('✓ no known vulnerable dependencies'));
   if (r.status !== 1) return unavailable(r.stderr.trim().split('\n').at(-1) || `osv-scanner exit code ${r.status}`);
-  console.log(r.stdout.trimEnd());
-  if (mode === 'block') stop('vulnerable dependencies found; nothing was pushed or deployed');
-  console.log(yellow('! vulnerable dependencies found (security.audit is "warn", so this does not stop the release)'));
+  let found;
+  try { found = rateAdvisories(JSON.parse(r.stdout), mode, config.security?.allow); } catch (e) { return unavailable(`unexpected osv-scanner output: ${e.message}`); }
+  for (const f of found) {
+    const line = `${f.block ? '✗' : '!'} ${f.severity.padEnd(8)} ${f.name} ${f.version}  ${f.id}  ${f.fixed.length ? `fixed in ${f.fixed.join(', ')}` : 'no fix listed'}  (${f.file})${f.allowed ? '  allowed in the config' : ''}`;
+    console.log((f.block ? red : f.allowed ? dim : yellow)(line));
+  }
+  const blocking = found.filter((f) => f.block).length;
+  if (blocking) stop(`vulnerable dependencies: ${blocking} of ${found.length} advisories stop the release; nothing was pushed or deployed. Details: https://osv.dev/<id>
+Update the packages. If one does not affect you, list its id in security.allow.`);
+  console.log(yellow(`! vulnerable dependencies: ${found.length}, none stops the release with these settings`));
 }
 
 // ── Server ──

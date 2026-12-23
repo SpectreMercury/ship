@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { isLockfile, scanDiff, scanLine } from '../security.mjs';
+import { isLockfile, rateAdvisories, scanDiff, scanLine } from '../security.mjs';
 
 // Put together at run time, so this file does not trip secret scanners itself.
 const AWS = 'AKIA' + 'Q3EGRT5YHJ2KLMN7';
@@ -33,6 +33,29 @@ test('diffs: right file and line, only added lines, ignored paths', () => {
 test('lock files', () => {
   assert.ok(isLockfile('pnpm-lock.yaml') && isLockfile('apps/api/go.mod'));
   assert.ok(!isLockfile('node_modules/x/yarn.lock') && !isLockfile('my-go.mod'));
+});
+
+test('vulnerabilities: what blocks in each mode', () => {
+  const vuln = (id, severity, fixed) => ({ id, database_specific: { severity }, affected: [{ package: { name: 'p' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, ...(fixed ? [{ fixed }] : [])] }] }] });
+  const report = { results: [{ source: { path: '/src/app/package-lock.json' }, packages: [{
+    package: { name: 'p', version: '1.0.0' },
+    groups: [
+      { ids: ['GHSA-low'], max_severity: '3.1' },
+      { ids: ['GHSA-medium'], max_severity: '6.9' },
+      { ids: ['GO-1', 'GHSA-high'], aliases: ['CVE-1', 'GO-1', 'GHSA-high'], max_severity: '7.0' },
+      { ids: ['GHSA-label-only'], max_severity: '' },
+      { ids: ['GO-unrated'], max_severity: '' },
+      { ids: ['MAL-1'], max_severity: '' },
+    ],
+    vulnerabilities: [vuln('GHSA-low', 'LOW'), vuln('GHSA-medium', 'MODERATE'), vuln('GO-1', undefined, '1.2.0'), vuln('GHSA-high', 'HIGH', '1.2.0'), vuln('GHSA-label-only', 'HIGH'), vuln('GO-unrated'), vuln('MAL-1')],
+  }] }] };
+  const blocked = (...a) => rateAdvisories(report, ...a).filter((f) => f.block).map((f) => f.id);
+  assert.deepEqual(blocked('high'), ['MAL-1', 'GHSA-high', 'GHSA-label-only']);
+  assert.equal(blocked('block').length, 6);
+  assert.deepEqual(blocked('warn'), []);
+  assert.deepEqual(blocked('high', ['cve-1', 'MAL-1']), ['GHSA-label-only']);
+  const high = rateAdvisories(report, 'high').find((f) => f.id === 'GHSA-high');
+  assert.deepEqual([high.file, high.severity, high.fixed], ['app/package-lock.json', 'high', ['1.2.0']]);
 });
 
 test('ship check stops on a secret that a later commit removed', () => {

@@ -24,7 +24,9 @@ export function validateConfig(c) {
   if (!Object.keys(c.check?.lanes ?? {}).length) bad.push('check.lanes: at least one lane');
   for (const [n, lane] of Object.entries(c.check?.lanes ?? {})) if (!lane.run?.length) bad.push(`check.lanes.${n}.run: at least one command`);
   bad.push(...targetErrors(c.target));
-  if (![undefined, false, 'warn', 'block'].includes(c.security?.audit)) bad.push('security.audit: "warn", "block" or false');
+  if (![undefined, false, 'warn', 'high', 'block'].includes(c.security?.audit)) bad.push('security.audit: "high", "block", "warn" or false');
+  const allow = c.security?.allow;
+  if (allow !== undefined && !(Array.isArray(allow) && allow.every((id) => typeof id === 'string'))) bad.push('security.allow: a list of advisory ids');
   if (!c.deploy?.scripts?.length) bad.push('deploy.scripts: at least one file');
   if (!c.deploy?.success) bad.push('deploy.success: the exact line the last script prints when it is done');
   if (bad.length) throw new Error(`ship.config.mjs is not valid:\n  - ${bad.join('\n  - ')}`);

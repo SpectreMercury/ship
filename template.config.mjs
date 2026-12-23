@@ -44,9 +44,10 @@ export default {
     deployedShaFile: '/var/lib/my-project/deployed-sha',
   },
 
-  // Secrets in unpushed commits always stop a release. Vulnerable dependencies
-  // only warn, unless audit is 'block' (or false to turn the scan off).
-  security: { audit: 'warn' },
+  // Secrets in unpushed commits always stop a release. So do dependencies with a
+  // high or critical vulnerability; 'block' stops on any, 'warn' on none, and
+  // false turns the scan off. `allow` lists advisories that do not affect you.
+  security: { audit: 'high', allow: [] },
 
   // Optional scripts, also run on the server.
   // smoke: 'ops/smoke.sh',
