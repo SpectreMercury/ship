@@ -29,6 +29,7 @@ ship is a small command-line release tool for teams that run their own servers. 
 - **Clean checks.** Checks run in a clean copy of the commit, in parallel lanes, with throw-away Docker services. A retry repeats only the lanes that failed.
 - **Deploys that keep going.** The deploy runs on the server as a systemd job. If your connection drops, `ship follow` reattaches to it.
 - **Security gate.** Secrets in unpushed commits stop the release. Dependencies are checked against current advisories.
+- **Services and packages.** `ship` deploys any project; `ship init` writes the setup for Node.js and Rust. `ship publish` releases a package to npm or crates.io.
 - **One command, any server.** Plain SSH, AWS, Google Cloud, Azure, Alibaba Cloud and Tencent Cloud.
 
 ```console
@@ -52,7 +53,7 @@ deploy complete: 8673d16…
 
 ## Contents
 
-[Requirements](#requirements) · [Quick start](#quick-start) · [Commands](#commands) · [How a release works](#how-a-release-works) · [Configuration](#configuration) · [Targets](#targets) · [Security](#security) · [Contributing](#contributing)
+[Requirements](#requirements) · [Quick start](#quick-start) · [Commands](#commands) · [How a release works](#how-a-release-works) · [Configuration](#configuration) · [Node.js and Rust services](#nodejs-and-rust-services) · [Publishing packages](#publishing-packages) · [Targets](#targets) · [Security](#security) · [Contributing](#contributing)
 
 ## Requirements
 
@@ -72,9 +73,9 @@ ln -s ~/ship/ship.mjs ~/.local/bin/ship
 
 Then, in your project:
 
-1. Run `ship init` and fill in `ship.config.mjs`: the check commands, the server and the deploy script.
-2. Write the deploy script. [examples/deploy.sh](examples/deploy.sh) is a small one for Docker Compose.
-3. Commit both files.
+1. Run `ship init`. In a Node.js or Rust project it writes the config, the deploy script and the rollback script; elsewhere it writes a config to fill in.
+2. Set the server in `ship.config.mjs`, and check the settings at the top of the deploy script. For Docker Compose, start from [examples/deploy.sh](examples/deploy.sh).
+3. Commit the files.
 4. Try `ship check` and `ship status`. Neither changes anything on the server.
 5. Run `ship`.
 
@@ -89,14 +90,16 @@ Then, in your project:
 | `ship follow` | Reattach to the last deploy started from this machine. |
 | `ship smoke` | Run the smoke check. |
 | `ship rollback` | Run the project's rollback script, then the smoke check. |
+| `ship publish [version]` | Publish a package to npm or crates.io. `version` is `patch`, `minor`, `major` or a full version; without it the current version is published. |
 | `ship init` | Write a starter `ship.config.mjs`. |
 
 | Option | Applies to | What it does |
 | --- | --- | --- |
-| `-y`, `--yes` | release, `rollback` | Do not ask for confirmation. |
+| `-y`, `--yes` | release, `rollback`, `publish` | Do not ask for confirmation. |
 | `--only a,b` | `check` | Run only these lanes, without the security scans. |
 | `--fresh` | release, `check` | Run lanes again even if they passed for this commit. |
-| `--dry-run` | `rollback` | Pass `--dry-run` to the rollback script. |
+| `--dry-run` | `rollback`, `publish` | Rollback: pass `--dry-run` to the script. Publish: do everything up to the push, including a rehearsal of the upload. |
+| `--package` | `init` | Set up a package for `ship publish` instead of a service. |
 | `--skip-checks "why"` | release | Emergency only: skip the checks and the dependency scan. The secret scan still runs. |
 
 ## How a release works
@@ -122,18 +125,54 @@ If any step fails, the release stops there.
 | `check.env` | Environment variables for all checks. |
 | `check.services.<name>` | A throw-away container: `image` and `port`, and optionally `env`, `args`, `command` and `ready` (a command that succeeds once it is up). |
 | `check.lanes.<name>` | Required, at least one. `run` is a list of commands; `services` and `env` are optional. |
-| `target` | Required. The server; see [Targets](#targets). |
+| `target` | The server; see [Targets](#targets). Like `deploy`, required unless the project only has `publish`. |
 | `deploy.scripts` | Required. Scripts from the repository, run on the server in order. |
 | `deploy.env` | Variables set in each deploy script. |
 | `deploy.success` | Required. The exact line the last script prints when everything worked. |
 | `deploy.deployedShaFile` | A file on the server where your deploy script writes the live commit. `ship status` needs it. |
 | `smoke`, `rollback` | Optional scripts, also run on the server. |
+| `publish` | A package for npm or crates.io; see [Publishing packages](#publishing-packages). |
 | `security.audit` | Which vulnerable dependencies stop a release: `'high'` (default) for high and critical ones, `'block'` for any, `'warn'` for none. `false` turns the scan off. |
 | `security.allow` | Advisory ids (`GHSA-…`, `CVE-…`, `GO-…`) that never stop a release, for vulnerabilities that do not affect you. |
 | `security.ignore` | Paths that the secret scan skips. |
 | `security.secrets` | `false` turns the secret scan off. |
 
 Check commands and variables can use `{sha}`, `{dir}`, `{<service>.port}` and `{<service>.container}`. `deploy.env` and `deploy.success` can use `{sha}`.
+
+## Node.js and Rust services
+
+`ship init` recognises `package.json` and `Cargo.toml`. It fills the check lanes from your scripts (or `cargo fmt`, `clippy` and `test`) and writes `ops/ship/deploy.sh` and `ops/ship/rollback.sh`. These run the service under systemd, without Docker:
+
+- Each release is built in its own folder on the server, as an unprivileged user named after the project. The live release keeps running meanwhile.
+- The service then restarts on the new release. If the health check does not answer within about 30 seconds, or the service keeps crashing, the script puts the previous release back and the deploy fails.
+- `ship rollback` switches to the previous release without a build. Database changes are not rolled back.
+
+The server needs git, curl and Node.js or Rust, installed for all users. For a private repository, give root on the server a read-only deploy key. Settings and secrets go in `/srv/<name>/env` on the server, as `KEY=value` lines.
+
+The service is down for the moment of the restart. If that is not acceptable, run two copies behind a proxy and change the script to restart them in turn.
+
+## Publishing packages
+
+`ship init --package` sets up a Node.js or Rust package. Then:
+
+```sh
+ship publish --dry-run   # rehearse; nothing is pushed or published
+ship publish             # publish the version in the manifest, for a first release
+ship publish minor       # raise the version and publish
+```
+
+`ship publish` raises the version in the manifest and its lock file and dates the `Unreleased` section of `CHANGELOG.md`, all in a clean copy. It runs the security scans, the checks and a rehearsal of the upload on that commit. Only then does it push the commit and the tag together, publish, and create the GitHub release. If publishing fails after the push, run `ship publish` again to finish.
+
+| Setting | Meaning |
+| --- | --- |
+| `publish.registry` | Required. `'npm'` or `'crates'`. |
+| `publish.path` | The package's folder in the repository. Default: the root. |
+| `publish.build` | Commands that run in the clean copy before the upload. |
+| `publish.access` | npm: `'public'` or `'restricted'`. A new scoped package needs `'public'` to be public. |
+| `publish.tag` | The git tag. Default: `v{version}`. |
+| `publish.githubRelease` | `true` creates a GitHub release with the changelog section. Needs the [GitHub CLI](https://cli.github.com). |
+
+Sign in with `npm login` or `cargo login` first; ship uses that login and never reads it. Projects with `pnpm-lock.yaml` are published with pnpm. Pre-releases such as `2.0.0-rc.1` go to npm under the tag `next`. What goes into the package is up to its own manifest: `files` in `package.json`, `include` or `exclude` in `Cargo.toml`. ship publishes one package at a time, and cannot raise a Rust version that is inherited from the workspace.
 
 ## Targets
 

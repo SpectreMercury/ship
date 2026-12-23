@@ -6,11 +6,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
+import { basename, join, resolve, dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bundle, fill, fillEnv, parsePoll, pollLine, sha256, startLine, validateConfig } from './lib.mjs';
+import { configText, detect, scriptText } from './init.mjs';
+import { cargoPackage, changelogNotes, crateIndexPath, isPrerelease, nextVersion, npmPackage, releaseChangelog, setCargoLockVersion, setCargoVersion, setNpmLockVersion, setNpmVersion } from './publish.mjs';
 import { lookupCommand, parseAddress, sshCommand } from './targets.mjs';
 import { ALLOW, isLockfile, rateAdvisories, scanDiff } from './security.mjs';
 
@@ -24,10 +26,14 @@ ship security [commit]   look for secrets and vulnerable dependencies in the who
 ship status              what is live, and which commits are waiting
 ship follow              reattach to the last deploy after losing the connection
 ship smoke               run the project's smoke check
-ship rollback            put the previous release back (--dry-run to preview)
-ship init                write a starter ${CONFIG}
+ship rollback            put the previous release back
+ship publish [version]   publish a package to npm or crates.io; version is
+                         patch, minor, major or 1.2.3 (default: as it is)
+ship init                write a starter ${CONFIG} (Node.js and Rust are recognised)
 
   -y, --yes              do not ask for confirmation
+  --dry-run              rollback, publish: change nothing
+  --package              init: for a package instead of a service
   --only a,b             check: run only these lanes
   --fresh                run lanes again even if they passed for this commit
   --skip-checks "why"    emergency: deploy without passing checks`;
@@ -247,7 +253,7 @@ const lastFile = (config) => join(CACHE, config.name, 'last.json');
 
 /** Start scripts on the server and follow them to the end. */
 async function job(config, kind, sha, stages, { env, success, lock } = {}) {
-  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+  const stamp = new Date().toISOString().replace(/\D/g, ''); // to the millisecond: the same name twice would count as the same job
   const unit = `ship-${config.name}-${kind}-${stamp}`;
   const j = { unit, dir: `/var/lib/ship/${config.name}/${kind}-${stamp}-${sha.slice(0, 7)}`, kind, sha, success };
   const script = bundle({ dir: j.dir, stages, env, lock: lock && `/var/lib/ship/${config.name}/lock` });
@@ -331,7 +337,7 @@ async function release(config, sha, o) {
   if (live === sha) console.log(yellow('This commit is already live; it will be deployed again.'));
   console.log(bold(`\n${config.name}: ${live ? live.slice(0, 7) : 'unknown'} → ${sha.slice(0, 7)}`));
   const known = live && run('git', ['cat-file', '-e', `${live}^{commit}`]).code === 0;
-  if (live !== sha) console.log('  ' + git('log', '--format=  %h %an  %s', '-40', known ? `${live}..${sha}` : `${sha}~1..${sha}`));
+  if (live !== sha) console.log('  ' + git('log', '--format=  %h %an  %s', ...(known ? ['-40', `${live}..${sha}`] : ['-1', sha])));
   const unpushed = git('rev-list', '--count', `${base}..${sha}`);
   if (unpushed !== '0') console.log(yellow(`  ${unpushed} commit(s) will be pushed to origin/${config.branch}`));
   if (git('status', '--porcelain')) console.log(yellow('  Uncommitted changes in this folder are NOT part of the release.'));
@@ -360,6 +366,152 @@ async function status(config) {
   console.log(waiting ? `waiting on origin/${config.branch}:\n  ${waiting}` : green(`origin/${config.branch} is live`));
 }
 
+// ── Packages ──
+const MANIFEST = { npm: 'package.json', crates: 'Cargo.toml' };
+const dirOf = (path) => (path && path !== '.' ? path.replace(/^\.\/|\/+$/g, '') : '');
+const quietFileAt = (sha, path) => { const r = run('git', ['show', `${sha}:${path}`]); return r.code ? null : r.out; };
+
+async function isPublished(registry, name, version, cwd) {
+  if (registry === 'npm') {
+    const r = run('npm', ['view', `${name}@${version}`, 'version', '--json', '--prefer-online'], { cwd, timeout: 60_000 });
+    if (r.code === 0) return r.out.trim() !== '';
+    return /E404/.test(r.out + r.err) ? false : stop(`could not ask npm about ${name}:\n${(r.err || r.out).trim().slice(-600)}`);
+  }
+  const r = await fetch(`https://index.crates.io/${crateIndexPath(name)}`, { signal: AbortSignal.timeout(30_000), cache: 'no-store' }).catch((e) => stop(`could not reach crates.io: ${e.message}`));
+  if ([404, 410, 451].includes(r.status)) return false;
+  if (!r.ok) stop(`crates.io answered ${r.status}`);
+  return (await r.text()).split('\n').filter(Boolean).some((l) => JSON.parse(l).vers.split('+')[0] === version.split('+')[0]);
+}
+
+function mustBeLoggedIn(registry, cwd) {
+  if (registry === 'npm') {
+    const r = run('npm', ['whoami'], { cwd, timeout: 60_000 });
+    if (r.code) stop(`you are not logged in to npm; run "npm login":\n${r.err.trim().slice(-400)}`);
+    return;
+  }
+  const home = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
+  if (!process.env.CARGO_REGISTRY_TOKEN && !['credentials.toml', 'credentials'].some((f) => existsSync(join(home, f)))) stop('you are not logged in to crates.io; run "cargo login"');
+}
+
+/** A clean copy of a commit; cleanup() removes it. */
+function cleanCopy(config, sha, what) {
+  const dir = join(CACHE, 'work', `${config.name}-${what}-${process.pid}`);
+  cleanups.push(() => { run('git', ['worktree', 'remove', '--force', dir]); rmSync(dir, { recursive: true, force: true }); });
+  git('worktree', 'add', '--detach', '--quiet', dir, sha);
+  return dir;
+}
+
+/** The commit that raises the version, made in a clean copy: your branch moves only once it is pushed. */
+async function versionCommit(config, sha, { registry, path, name, version, tag }) {
+  const dir = cleanCopy(config, sha, 'version');
+  const edit = (file, change) => { const f = join(dir, file); if (existsSync(f)) { const text = change(readFileSync(f, 'utf8')); if (text !== null) writeFileSync(f, text); } };
+  edit(join(path, MANIFEST[registry]), (t) => (registry === 'npm' ? setNpmVersion : setCargoVersion)(t, version));
+  for (const at of new Set(['', path])) {
+    const inside = at === path ? '' : path;
+    if (registry === 'npm') edit(join(at, 'package-lock.json'), (t) => setNpmLockVersion(t, inside, version));
+    else edit(join(at, 'Cargo.lock'), (t) => setCargoLockVersion(t, name, version));
+  }
+  edit(join(path, 'CHANGELOG.md'), (t) => releaseChangelog(t, version, new Date().toISOString().slice(0, 10)));
+  must('git', ['commit', '--quiet', '--all', '--no-verify', '-m', `Release ${tag}`], { cwd: dir });
+  const made = must('git', ['rev-parse', 'HEAD'], { cwd: dir });
+  await cleanup();
+  return made;
+}
+
+async function publish(config, head, bump, o) {
+  const p = config.publish ?? stop('no "publish" section in the config');
+  const { registry } = p;
+  const path = dirOf(p.path);
+  const text = fileAt(head, join(path, MANIFEST[registry]));
+  const pkg = registry === 'npm' ? npmPackage(text) : cargoPackage(text);
+  if (!pkg?.name) stop(`${join(path, MANIFEST[registry])} has no package name`);
+  if (!pkg.version) stop(`${join(path, MANIFEST[registry])} has no version of its own; ship cannot publish a version that comes from the workspace`);
+  if (pkg.private) stop(`${pkg.name} is marked private in ${MANIFEST[registry]}`);
+  const pnpm = registry === 'npm' && [path, ''].some((d) => quietFileAt(head, join(d, 'pnpm-lock.yaml')) !== null);
+  if (pkg.workspaceDeps && !pnpm) stop('"workspace:" and "catalog:" dependencies can only be published with pnpm');
+  let version;
+  try { version = bump ? nextVersion(pkg.version, bump) : pkg.version; } catch (e) { stop(e.message); }
+  if (bump && version === pkg.version) stop(`${pkg.name} is already at ${version}; run "ship publish" to publish it as it is`);
+  const tag = (p.tag ?? 'v{version}').replace('{version}', version);
+
+  const base = fetchBase(config);
+  const remoteTag = git('ls-remote', '--tags', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`).split('\n').filter(Boolean).at(-1)?.split('\t')[0];
+  // A release that was pushed but not published is picked up again.
+  const resume = !bump && remoteTag === head;
+  if (remoteTag && !resume) stop(`the tag ${tag} already exists on origin${bump ? '' : `, on ${remoteTag.slice(0, 7)}. Check out that commit to publish it, or raise the version: ship publish patch`}`);
+  if (!resume) {
+    mustContain(config, head, base);
+    if (run('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`]).code === 0) stop(`the tag ${tag} exists here but not on origin; delete it with "git tag -d ${tag}" if it is a leftover`);
+  }
+  if (await isPublished(registry, pkg.name, version, resolve(path || '.'))) stop(`${pkg.name} ${version} is already published${bump ? '' : '. Raise the version: ship publish patch|minor|major'}`);
+  if (!o.dryRun) mustBeLoggedIn(registry, resolve(path || '.'));
+
+  const last = run('git', ['describe', '--tags', '--abbrev=0', '--match', (p.tag ?? 'v{version}').replace('{version}', '*'), resume ? `${head}~1` : head]);
+  const log = git('log', '--no-merges', '--format=- %s', '-50', last.code ? head : `${last.out.trim()}..${head}`);
+  const sha = bump ? await versionCommit(config, head, { registry, path, name: pkg.name, version, tag }) : head;
+  const notes = changelogNotes(quietFileAt(sha, join(path, 'CHANGELOG.md')) ?? '', version) || log || `No changes since ${last.out.trim()}.`;
+
+  console.log(bold(`\n${pkg.name}: ${bump ? `${pkg.version} → ` : ''}${version} on ${registry === 'npm' ? 'npm' : 'crates.io'}`));
+  console.log(notes.split('\n').slice(0, 40).map((l) => `  ${l}`).join('\n'));
+  if (!resume) console.log(yellow(`  ${git('rev-list', '--count', `${base}..${sha}`)} commit(s) and the tag ${tag} will be pushed to origin/${config.branch}`));
+  if (git('status', '--porcelain')) console.log(yellow('  Uncommitted changes in this folder are NOT part of the release.'));
+  if (!resume) scanSecrets(config, sha, base);
+  if (!o.dryRun) await confirm('\nCheck and publish this? A published version cannot be replaced.', o.yes);
+
+  const started = Date.now();
+  await audit(config, sha);
+  await check(config, sha, o);
+
+  const dir = cleanCopy(config, sha, 'publish');
+  const cwd = join(dir, path);
+  const step = (cmd, args) => { console.log(dim(`$ ${cmd} ${args.join(' ')}`)); return spawnSync(cmd, args, { cwd, stdio: 'inherit' }).status; };
+  for (const line of p.build ?? []) if (step('bash', ['-euo', 'pipefail', '-c', line])) stop('the build failed; nothing was pushed or published');
+  const [cmd, args] = registry === 'crates' ? ['cargo', ['publish', ...(existsSync(join(dir, 'Cargo.lock')) || existsSync(join(cwd, 'Cargo.lock')) ? ['--locked'] : [])]]
+    : [pnpm ? 'pnpm' : 'npm', ['publish', ...(pnpm ? ['--no-git-checks'] : []), ...(p.access ? ['--access', p.access] : []), ...(isPrerelease(version) ? ['--tag', 'next'] : [])]];
+  if (step(cmd, [...args, '--dry-run'])) stop('the rehearsal failed; nothing was pushed or published');
+  if (o.dryRun) return console.log(green(`\n✓ ${pkg.name} ${version} could be published`) + dim(' (dry run: nothing was pushed or published)'));
+
+  if (!resume) {
+    mustContain(config, sha, fetchBase(config)); // someone may have pushed while the checks ran
+    git('tag', '-a', tag, '-m', `${pkg.name} ${version}`, sha);
+    const pushed = run('git', ['push', '--quiet', '--atomic', 'origin', `${sha}:refs/heads/${config.branch}`, `refs/tags/${tag}`]);
+    if (pushed.code) { run('git', ['tag', '-d', tag]); stop(`the push failed; nothing was published:\n${pushed.err.trim()}`); }
+    console.log(green(`✓ pushed ${tag} to origin/${config.branch}`));
+    if (bump && run('git', ['merge', '--ff-only', '--quiet', sha]).code) console.log(yellow(`! your branch could not be moved to the release commit; run "git pull"`));
+  }
+  if (step(cmd, args) && !(await isPublished(registry, pkg.name, version, cwd)))
+    stop(`${tag} is pushed, but ${pkg.name} ${version} is NOT published. Fix the cause, then run "ship publish" on ${sha.slice(0, 7)} to finish.`);
+  console.log(green(`✓ published ${pkg.name} ${version}`));
+
+  if (p.githubRelease) {
+    const r = spawnSync('gh', ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', '-', ...(isPrerelease(version) ? ['--prerelease'] : [])], { input: notes, encoding: 'utf8' });
+    if (r.status === 0) console.log(green(`✓ GitHub release ${r.stdout.trim()}`));
+    else console.log(yellow(`! the GitHub release was not created (${(r.error?.message ?? r.stderr).trim()}). To create it: gh release create ${tag} --verify-tag --generate-notes`));
+  }
+  console.log(green(bold(`\n✓ ${pkg.name} ${version} is out`)) + dim(` (${took(started)})`));
+}
+
+function init(o) {
+  if (existsSync(CONFIG)) stop(`${CONFIG} already exists`);
+  const found = detect((f) => (existsSync(f) ? readFileSync(f, 'utf8') : null), basename(process.cwd()));
+  if (!found) {
+    if (o.package) stop('no package.json or Cargo.toml here');
+    writeFileSync(CONFIG, readFileSync(join(HERE, 'template.config.mjs')));
+    return console.log(`Wrote ${CONFIG}. Fill it in, commit it, then run "ship check".`);
+  }
+  const files = { [CONFIG]: configText(found, { pkg: o.package }) };
+  if (!o.package) {
+    const origin = run('git', ['remote', 'get-url', 'origin']);
+    for (const f of ['deploy.sh', 'rollback.sh'])
+      files[`ops/ship/${f}`] = scriptText(readFileSync(join(HERE, 'templates', f), 'utf8'), found, origin.code ? 'https://github.com/you/your-project.git' : origin.out.trim());
+  }
+  for (const f of Object.keys(files)) if (existsSync(f)) stop(`${f} already exists`);
+  for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text, { mode: f.endsWith('.sh') ? 0o755 : 0o644 }); }
+  console.log(`Found a ${found.kind === 'rust' ? 'Rust' : 'Node.js'} project. Wrote ${Object.keys(files).join(', ')}.`);
+  console.log(o.package ? 'Look it over, commit it, then try "ship publish --dry-run".'
+    : 'Set the server in the config and check the settings at the top of ops/ship/deploy.sh. Commit the files, then run "ship check".');
+}
+
 function parseArgs(argv) {
   const o = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -368,6 +520,7 @@ function parseArgs(argv) {
     if (a === '-y' || a === '--yes') o.yes = true;
     else if (a === '--fresh') o.fresh = true;
     else if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--package') o.package = true;
     else if (a === '--only') o.only = value().split(',');
     else if (a === '--skip-checks') o['skip-checks'] = value();
     else if (a === '-h' || a === '--help') o.help = true;
@@ -379,24 +532,23 @@ function parseArgs(argv) {
 
 async function main() {
   const o = parseArgs(process.argv.slice(2));
-  const commands = ['check', 'security', 'status', 'follow', 'smoke', 'rollback', 'init', 'help'];
+  const commands = ['check', 'security', 'status', 'follow', 'smoke', 'rollback', 'publish', 'init', 'help'];
   const command = commands.includes(o._[0]) ? o._.shift() : 'release';
   if (o.help || command === 'help') return console.log(HELP);
   if (o._.length > 1) stop(`too many arguments\n\n${HELP}`);
   // An option that does not apply must never fall through to a real release.
-  const allowed = { only: ['check'], fresh: ['check', 'release'], dryRun: ['rollback'], yes: ['release', 'rollback'], 'skip-checks': ['release'] };
+  const allowed = { only: ['check'], fresh: ['check', 'release'], dryRun: ['rollback', 'publish'], yes: ['release', 'rollback', 'publish'], package: ['init'], 'skip-checks': ['release'] };
   for (const [k, where] of Object.entries(allowed)) if (o[k] && !where.includes(command))
     stop(`--${k === 'dryRun' ? 'dry-run' : k} does not work with ${command === 'release' ? 'a release' : `"ship ${command}"`}`);
   process.chdir(git('rev-parse', '--show-toplevel'));
-  if (command === 'init') {
-    if (existsSync(CONFIG)) stop(`${CONFIG} already exists`);
-    writeFileSync(CONFIG, readFileSync(join(HERE, 'template.config.mjs')));
-    return console.log(`Wrote ${resolve(CONFIG)}. Fill it in, commit it, then run "ship check".`);
-  }
+  if (command === 'init') return init(o);
+  const bump = command === 'publish' ? o._.shift() : undefined;
   const parsed = run('git', ['rev-parse', '--verify', '--quiet', `${o._[0] ?? 'HEAD'}^{commit}`]);
   if (parsed.code) stop(`"${o._[0]}" is not a command or a commit\n\n${HELP}`);
   const sha = parsed.out.trim();
   const config = await loadConfig(sha);
+  if (command === 'publish') return publish(config, sha, bump, o);
+  if (!config.deploy && !['check', 'security'].includes(command)) stop('this project has no server in its config. Did you mean "ship publish"?');
   if (command === 'release') return release(config, sha, o);
   if (command === 'check') {
     if (!o.only) { // the commits that are not on origin yet, as far as this clone knows

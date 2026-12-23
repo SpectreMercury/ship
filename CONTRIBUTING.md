@@ -24,19 +24,21 @@ cd ship
 npm test
 ```
 
-There is nothing to install or build. The tests need git and OpenSSH, and never contact a server.
+There is nothing to install or build. The tests need git, npm and OpenSSH, and never leave your machine.
 
 | File | Contents |
 | --- | --- |
 | `ship.mjs` | The command line: everything that starts processes or uses the network. |
 | `lib.mjs` | Config validation and the scripts sent to the server. |
 | `targets.mjs` | How to reach a server on each cloud. |
+| `publish.mjs` | Versions, manifests and changelogs for `ship publish`. |
+| `init.mjs`, `templates/` | What `ship init` writes for Node.js and Rust projects. |
 | `security.mjs` | Secret detection and the rating of vulnerabilities. |
 
 Please keep to these rules:
 
 - No third-party packages.
-- `lib.mjs`, `targets.mjs` and `security.mjs` stay free of processes and network access, so they are easy to test.
+- All files except `ship.mjs` stay free of processes and network access, so they are easy to test.
 - Every change in behaviour comes with a test, and with a line in [CHANGELOG.md](CHANGELOG.md).
 - Test keys are put together at run time (`'AKIA' + '…'`), so secret scanners do not flag this repository.
 
