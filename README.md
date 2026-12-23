@@ -1,19 +1,18 @@
-# ship
+<p align="center"><img src="assets/logo.svg" alt="" width="112"></p>
 
-[![test](https://github.com/SpectreMercury/ship/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/SpectreMercury/ship/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Node 20+](https://img.shields.io/badge/node-%E2%89%A5%2020-339933?logo=nodedotjs&logoColor=white)
-![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
+<h1 align="center">ship</h1>
 
-Check a commit on your own machine, push it, and deploy it to your own server. No CI minutes, no third-party packages.
+<p align="center">Check a commit on your own machine, push it, and deploy it to your own server.</p>
 
-- **Clean checks.** Lanes run in parallel in a clean copy of the commit, with throw-away Docker services. A retry repeats only the lanes that failed.
-- **Deploys that survive you.** The deploy runs on the server as a systemd job. Close the laptop, then `ship follow` to reattach.
-- **Security checks.** Secrets in unpushed commits stop the release, and dependencies are checked for known vulnerabilities.
-- **Any server.** Plain SSH, AWS, Google Cloud, Azure, Alibaba Cloud and Tencent Cloud.
+<p align="center">
+  <a href="https://github.com/SpectreMercury/ship/actions/workflows/test.yml"><img src="https://github.com/SpectreMercury/ship/actions/workflows/test.yml/badge.svg?branch=main" alt="test"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A5%2020-339933?logo=nodedotjs&logoColor=white" alt="Node 20+">
+  <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="No dependencies">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="macOS and Linux">
+</p>
 
-<p>
+<p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/aws-dark.svg"><img src="assets/aws-light.svg" alt="AWS" height="28"></picture>
   &nbsp;&nbsp;
   <img src="assets/googlecloud.svg" alt="Google Cloud" height="28">
@@ -25,43 +24,122 @@ Check a commit on your own machine, push it, and deploy it to your own server. N
   <img src="assets/tencentcloud.svg" alt="Tencent Cloud" height="28">
 </p>
 
+ship is a small command-line release tool for teams that run their own servers. It does the work of a CI pipeline from your laptop, uses no CI minutes, and has no third-party packages.
+
+- **Clean checks.** Checks run in a clean copy of the commit, in parallel lanes, with throw-away Docker services. A retry repeats only the lanes that failed.
+- **Deploys that keep going.** The deploy runs on the server as a systemd job. If your connection drops, `ship follow` reattaches to it.
+- **Security gate.** Secrets in unpushed commits stop the release. Dependencies are checked against current advisories.
+- **One command, any server.** Plain SSH, AWS, Google Cloud, Azure, Alibaba Cloud and Tencent Cloud.
+
+```console
+$ ship
+my-project: 3f2a91c → 8673d16
+  8673d16 Ada  Add invoice export
+  1 commit(s) will be pushed to origin/main
+✓ no known secrets in the commits to push
+
+Check and deploy this? [y/N] y
+✓ no known vulnerable dependencies
+Checking 8673d16 in a clean copy: lint, test
+✓ lint (12s)
+✓ test (48s)
+✓ all checks passed (1m04s)
+✓ pushed to origin/main
+▶ ops/deploy.sh
+deploy complete: 8673d16…
+✓ my-project 8673d16 is live (1m52s)
+```
+
+## Contents
+
+[Requirements](#requirements) · [Quick start](#quick-start) · [Commands](#commands) · [How a release works](#how-a-release-works) · [Configuration](#configuration) · [Targets](#targets) · [Security](#security) · [Contributing](#contributing)
+
 ## Requirements
 
-- Your machine: macOS or Linux, Node 20+, git, OpenSSH, and Docker for check services and the dependency scan.
-- The server: Linux with systemd, `flock`, and a user with passwordless `sudo` (or root).
+| Where | What |
+| --- | --- |
+| Your machine | macOS or Linux, Node.js 20+, git and OpenSSH. Docker, if checks need services and for the dependency scan. |
+| The server | Linux with systemd and `flock`, and a user with passwordless `sudo` (or root). |
 
-## Install
+## Quick start
 
-```
+Install ship by cloning it and linking it into a folder on your `PATH`:
+
+```sh
 git clone https://github.com/SpectreMercury/ship.git ~/ship
-ln -s ~/ship/ship.mjs ~/.local/bin/ship     # any folder on your PATH
+ln -s ~/ship/ship.mjs ~/.local/bin/ship
 ```
 
-## Set up a project
+Then, in your project:
 
 1. Run `ship init` and fill in `ship.config.mjs`: the check commands, the server and the deploy script.
-2. Write the deploy script. [examples/deploy.sh](examples/deploy.sh) is a small one for Docker Compose. It receives the variables in `deploy.env` and must print the `deploy.success` line once everything worked.
-3. Commit both files, then try `ship check` and `ship status` before the first `ship`.
+2. Write the deploy script. [examples/deploy.sh](examples/deploy.sh) is a small one for Docker Compose.
+3. Commit both files.
+4. Try `ship check` and `ship status`. Neither changes anything on the server.
+5. Run `ship`.
 
 ## Commands
 
-```
-ship                     check, confirm, push, deploy, smoke check (default: HEAD)
-ship check               only run the checks
-ship security            search the whole commit for secrets and vulnerable dependencies
-ship status              what is live, and what is waiting
-ship follow              reattach to the last deploy
-ship smoke               run the smoke check
-ship rollback --dry-run  preview a rollback; without --dry-run it really happens
-```
+| Command | What it does |
+| --- | --- |
+| `ship [commit]` | Check, confirm, push, deploy and smoke-test. The default commit is `HEAD`. |
+| `ship check [commit]` | Run the security scans and the checks only. |
+| `ship security [commit]` | Search the whole commit for secrets and vulnerable dependencies. |
+| `ship status` | Show what is live and which commits are waiting. |
+| `ship follow` | Reattach to the last deploy started from this machine. |
+| `ship smoke` | Run the smoke check. |
+| `ship rollback` | Run the project's rollback script, then the smoke check. |
+| `ship init` | Write a starter `ship.config.mjs`. |
 
-Only committed work is released, and a commit must contain the latest `origin/main`, so nobody's work is overwritten. In an emergency, `ship --skip-checks "why"` skips the checks and the dependency scan, but not the secret scan.
+| Option | Applies to | What it does |
+| --- | --- | --- |
+| `-y`, `--yes` | release, `rollback` | Do not ask for confirmation. |
+| `--only a,b` | `check` | Run only these lanes, without the security scans. |
+| `--fresh` | release, `check` | Run lanes again even if they passed for this commit. |
+| `--dry-run` | `rollback` | Pass `--dry-run` to the rollback script. |
+| `--skip-checks "why"` | release | Emergency only: skip the checks and the dependency scan. The secret scan still runs. |
+
+## How a release works
+
+1. ship fetches `origin` and refuses a commit that does not contain the latest branch, so nobody's work is overwritten.
+2. It searches the unpushed commits for secrets, shows what will go live, and asks for confirmation.
+3. It scans dependencies and runs every check lane in a clean copy of the commit. Uncommitted changes are never part of a release.
+4. It checks `origin` again, then pushes.
+5. It sends the deploy scripts to the server, runs them as a systemd job and streams the log.
+6. It confirms that the last script printed the `deploy.success` line, then runs the smoke check.
+
+If any step fails, the release stops there.
+
+## Configuration
+
+`ship.config.mjs` is read from the commit being released, not from your working folder. `ship init` writes a commented starter; these are all the settings:
+
+| Setting | Meaning |
+| --- | --- |
+| `name` | Required. Lower-case letters, digits and dashes. |
+| `branch` | The branch to push to. Default: `main`. |
+| `check.setup` | Commands that run once, before the lanes. |
+| `check.env` | Environment variables for all checks. |
+| `check.services.<name>` | A throw-away container: `image` and `port`, and optionally `env`, `args`, `command` and `ready` (a command that succeeds once it is up). |
+| `check.lanes.<name>` | Required, at least one. `run` is a list of commands; `services` and `env` are optional. |
+| `target` | Required. The server; see [Targets](#targets). |
+| `deploy.scripts` | Required. Scripts from the repository, run on the server in order. |
+| `deploy.env` | Variables set in each deploy script. |
+| `deploy.success` | Required. The exact line the last script prints when everything worked. |
+| `deploy.deployedShaFile` | A file on the server where your deploy script writes the live commit. `ship status` needs it. |
+| `smoke`, `rollback` | Optional scripts, also run on the server. |
+| `security.audit` | `'warn'` (default), `'block'` or `false`. |
+| `security.ignore` | Paths that the secret scan skips. |
+| `security.secrets` | `false` turns the secret scan off. |
+
+Check commands and variables can use `{sha}`, `{dir}`, `{<service>.port}` and `{<service>.container}`. `deploy.env` and `deploy.success` can use `{sha}`.
 
 ## Targets
 
 Each cloud uses its own official CLI, which you install and sign in to yourself. ship never handles cloud credentials.
 
-> **Status:** Google Cloud is used in production, and the SSH deploy itself is tested on a real systemd server. AWS, Azure, Alibaba Cloud and Tencent Cloud are **experimental**: tested against stand-ins for their CLIs, not yet on real accounts. Reports are welcome.
+> [!NOTE]
+> Google Cloud is used in production, and the SSH deploy itself is tested on a real systemd server. AWS, Azure, Alibaba Cloud and Tencent Cloud are **experimental**: they are tested against stand-ins for their CLIs, not yet on real accounts. Reports are welcome.
 
 | Server | `target` | Needs |
 | --- | --- | --- |
@@ -72,34 +150,42 @@ Each cloud uses its own official CLI, which you install and sign in to yourself.
 | <img src="assets/alibabacloud.svg" alt="" height="16"> Alibaba Cloud | `{ type: 'aliyun', instance: 'i-…', region: '…', user: 'root' }` | `aliyun` |
 | <img src="assets/tencentcloud.svg" alt="" height="16"> Tencent Cloud | `{ type: 'tencent', instance: 'ins-…', region: '…', user: 'ubuntu' }` | `tccli` |
 
-How each one connects:
+**AWS** goes through Session Manager, so the instance needs no public address. `via: 'eice'` uses an EC2 Instance Connect Endpoint instead. Your SSH public key must already be on the instance.
 
-- **AWS** goes through Session Manager, so the instance needs no public address. `via: 'eice'` uses an EC2 Instance Connect Endpoint instead. Your SSH public key must already be on the instance.
-- **Google Cloud** goes through IAP. `iap: false` connects directly.
-- **Azure** uses `az ssh vm` with your Entra ID sign-in. Set `user` (and `key`) for a local account, `privateIp: true` to use the private address, or `subscription`.
-- **Alibaba Cloud and Tencent Cloud** look up the instance's public address by its id, then use SSH with your key. For an instance without one, set `jump: 'user@bastion'`, or `privateIp: true` if you are on a VPN. Tencent Lighthouse ids (`lhins-…`) work too.
+**Google Cloud** goes through IAP. `iap: false` connects directly.
 
-Options for SSH-based targets: `port`, `key` (private key file), `jump`; also `profile` for AWS, Alibaba Cloud and Tencent Cloud. `sudo: false` skips `sudo` when you log in as root.
+**Azure** uses `az ssh vm` with your Entra ID sign-in. Set `user` (and `key`) for a local account, `privateIp: true` to use the private address, or `subscription`.
+
+**Alibaba Cloud and Tencent Cloud** look up the instance's public address by its id, then use SSH with your key. For an instance without one, set `jump: 'user@bastion'`, or `privateIp: true` if you are on a VPN. Tencent Lighthouse ids (`lhins-…`) work too.
+
+More options:
+
+- `port`, `key` (private key file) and `jump` for SSH-based targets.
+- `profile` for AWS, Alibaba Cloud and Tencent Cloud.
+- `sudo: false` when you log in as root.
 
 For AWS, Azure, Alibaba Cloud and Tencent Cloud, the server's host key is accepted on the first connection and pinned to the instance; a changed key is refused. With `type: 'ssh'`, connect once by hand first.
 
 ## Security
 
-- **Secrets.** Before every push, ship searches each unpushed commit for private keys, cloud and API keys, and files such as `.env`. A hit stops the release and is reported without printing the secret. Values that merely look like secrets are warnings. It recognises common formats, not every possible secret.
-- **False alarms.** Put `ship:allow-secret` on the line, or list paths in `security.ignore`.
-- **Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to osv.dev. Every run asks for the current advisories, so a vulnerability published today is found today. The default is to warn; with `security.audit: 'block'` any known vulnerability stops the release before the push, and `false` turns the scan off.
-- **One deploy at a time.** The server holds a lock per project, so two people cannot deploy or roll back at once.
+**Secrets.** Before every push, ship searches each unpushed commit for private keys, cloud and API keys, and files such as `.env`. A hit stops the release and is reported without printing the secret. Values that merely look like secrets are warnings. ship recognises common formats, not every possible secret. For a false alarm, put `ship:allow-secret` on the line or list the path in `security.ignore`.
 
-Good to know:
+**Dependencies.** Lock files are checked with [OSV-Scanner](https://google.github.io/osv-scanner/), which sends package names and versions to [osv.dev](https://osv.dev). Every run asks for the current advisories. By default a known vulnerability is a warning; with `security.audit: 'block'` it stops the release before the push.
 
-- Deploy scripts run **as root**. Anyone who can change them and run ship controls the server.
-- Scripts, the values in `deploy.env` and logs stay in `/var/lib/ship/<project>/`, readable only by root. Keep secrets on the server (for example in its `.env`), not in the config.
-- `ship.config.mjs` is code and runs on your machine. Read it before you run ship in someone else's project.
-- Local check logs are in `~/.cache/ship/<project>/<commit>/`.
+**One deploy at a time.** The server holds a lock per project, so two people cannot deploy or roll back at once.
 
-## Development
+**What ship does not do.** These checks run when you use ship. A plain `git push` bypasses them, and ship does not watch releases that are already live.
 
-`npm test`
+> [!IMPORTANT]
+> - Deploy scripts run **as root**. Anyone who can change them and run ship controls the server.
+> - Scripts, the values in `deploy.env` and logs stay in `/var/lib/ship/<project>/`, readable only by root. Keep secrets on the server, not in the config.
+> - `ship.config.mjs` is code and runs on your machine. Read it before you run ship in someone else's project.
+
+To report a vulnerability in ship itself, see [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+Bug reports, cloud reports and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
