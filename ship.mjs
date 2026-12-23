@@ -10,13 +10,17 @@ import { join, resolve, dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { bundle, fill, fillEnv, parsePoll, pollLine, sha256, sshCommand, startLine, validateConfig } from './lib.mjs';
+import { bundle, fill, fillEnv, parsePoll, pollLine, sha256, startLine, validateConfig } from './lib.mjs';
+import { lookupCommand, parseAddress, sshCommand } from './targets.mjs';
+import { ALLOW, isLockfile, scanDiff } from './security.mjs';
 
 const CONFIG = 'ship.config.mjs';
 const CACHE = process.env.SHIP_CACHE ?? join(homedir(), '.cache/ship');
+const OSV = 'ghcr.io/google/osv-scanner:v2.5.1';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HELP = `ship [commit]            check, push and deploy (default: HEAD)
 ship check [commit]      only run the checks; nothing is pushed or deployed
+ship security [commit]   look for secrets and vulnerable dependencies in the whole commit
 ship status              what is live, and which commits are waiting
 ship follow              reattach to the last deploy after losing the connection
 ship smoke               run the project's smoke check
@@ -163,9 +167,60 @@ async function check(config, sha, { only, fresh }) {
   console.log(green(`✓ all checks passed`) + dim(` (${took(started)})`));
 }
 
+// ── Security ──
+const DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/'];
+const diffGit = (...a) => must('git', ['-c', 'core.quotePath=false', ...a]);
+
+/** Stops when a secret is about to be pushed. Without a base the whole commit is searched. */
+function scanSecrets(config, sha, base) {
+  if (config.security?.secrets === false) return console.log(yellow('secret scan is off in the config'));
+  const empty = must('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '' });
+  // Every unpushed commit counts: a secret removed by a later commit still ends up in the pushed history.
+  const diff = diffGit('diff', ...DIFF, base ?? empty, sha) + (base ? `\n${diffGit('log', '-p', '--no-merges', '--format=', ...DIFF, `${base}..${sha}`)}` : '');
+  const found = scanDiff(diff, config.security?.ignore);
+  for (const f of found) console.log((f.block ? red : yellow)(`${f.block ? '✗' : '!'} ${f.file}${f.line ? `:${f.line}` : ''}: ${f.what}`));
+  if (found.some((f) => f.block)) stop(`secrets found; nothing was pushed or deployed. Remove them from the commits themselves, not in a new commit.
+A false alarm: put "${ALLOW}" on the line or list the path in security.ignore.`);
+  console.log(green('✓ no known secrets') + dim(base ? ' in the commits to push' : ' in this commit'));
+}
+
+/** Known vulnerabilities in the lock files, from osv.dev. */
+async function audit(config, sha) {
+  const mode = config.security?.audit ?? 'warn';
+  if (!mode) return;
+  const files = diffGit('ls-tree', '-r', '-z', '--name-only', sha).split('\0').filter(isLockfile);
+  if (!files.length) return;
+  const unavailable = (why) => (mode === 'block' ? stop(`dependency scan could not run: ${why}`) : console.log(yellow(`! dependency scan skipped: ${why}`)));
+  if (spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 20_000 }).status !== 0) return unavailable('Docker is not running');
+  const dir = join(CACHE, 'audit', `${config.name}-${process.pid}`);
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  for (const f of files) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), fileAt(sha, f)); }
+  const name = `ship-audit-${config.name}-${process.pid}`;
+  cleanups.push(() => run('docker', ['rm', '-f', name]));
+  // Copied in, not mounted: the Docker machine may not see this folder.
+  const docker = (...a) => spawnSync('docker', a, { encoding: 'utf8', maxBuffer: 1 << 28, timeout: 180_000 });
+  let r = docker('create', '--name', name, OSV, 'scan', 'source', ...files.map((f) => `--lockfile=/src/${f}`));
+  if (!r.error && r.status === 0) r = docker('cp', `${dir}/.`, `${name}:/src`);
+  if (!r.error && r.status === 0) r = docker('start', '--attach', name);
+  else if (!r.error) return unavailable(r.stderr.trim().split('\n').at(-1));
+  if (r.error) return unavailable(r.error.message);
+  if (r.status === 0) return console.log(green('✓ no known vulnerable dependencies'));
+  if (r.status !== 1) return unavailable(r.stderr.trim().split('\n').at(-1) || `osv-scanner exit code ${r.status}`);
+  console.log(r.stdout.trimEnd());
+  if (mode === 'block') stop('vulnerable dependencies found; nothing was pushed or deployed');
+  console.log(yellow('! vulnerable dependencies found (security.audit is "warn", so this does not stop the release)'));
+}
+
 // ── Server ──
+let address; // looked up once per run
+function addressOf(target) {
+  const lookup = lookupCommand(target);
+  if (!lookup) return undefined;
+  try { return parseAddress(target, must(...lookup, { timeout: 60_000 })); } catch (e) { return stop(e.message); }
+}
+
 function remote(config, line, { input, timeout = 60_000 } = {}) {
-  const [cmd, args] = sshCommand(config.target, line);
+  const [cmd, args] = sshCommand(config.target, line, address ??= addressOf(config.target));
   return new Promise((done) => {
     const child = spawn(cmd, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child);
@@ -184,11 +239,11 @@ function remote(config, line, { input, timeout = 60_000 } = {}) {
 const lastFile = (config) => join(CACHE, config.name, 'last.json');
 
 /** Start scripts on the server and follow them to the end. */
-async function job(config, kind, sha, stages, { env, success } = {}) {
+async function job(config, kind, sha, stages, { env, success, lock } = {}) {
   const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
   const unit = `ship-${config.name}-${kind}-${stamp}`;
   const j = { unit, dir: `/var/lib/ship/${config.name}/${kind}-${stamp}-${sha.slice(0, 7)}`, kind, sha, success };
-  const script = bundle({ dir: j.dir, stages, env });
+  const script = bundle({ dir: j.dir, stages, env, lock: lock && `/var/lib/ship/${config.name}/lock` });
   const line = startLine({ ...j, sum: sha256(script) });
   mkdirSync(dirname(lastFile(config)), { recursive: true });
   writeFileSync(lastFile(config), JSON.stringify(j));
@@ -274,16 +329,17 @@ async function release(config, sha, o) {
   if (unpushed !== '0') console.log(yellow(`  ${unpushed} commit(s) will be pushed to origin/${config.branch}`));
   if (git('status', '--porcelain')) console.log(yellow('  Uncommitted changes in this folder are NOT part of the release.'));
   if (o['skip-checks']) console.log(red(`  CHECKS SKIPPED: ${o['skip-checks']}`));
+  scanSecrets(config, sha, base); // also with --skip-checks
   await confirm('\nCheck and deploy this?', o.yes);
 
   const started = Date.now();
-  if (!o['skip-checks']) await check(config, sha, o);
+  if (!o['skip-checks']) { await audit(config, sha); await check(config, sha, o); }
   // Someone may have pushed while the checks ran.
   mustContain(config, sha, fetchBase(config));
   if (unpushed !== '0') { git('push', '--quiet', 'origin', `${sha}:refs/heads/${config.branch}`); console.log(green(`✓ pushed to origin/${config.branch}`)); }
 
   const vars = { sha };
-  await job(config, 'deploy', sha, stagesOf(sha, config.deploy.scripts), { env: fillEnv(config.deploy.env, vars), success: fill(config.deploy.success, vars) });
+  await job(config, 'deploy', sha, stagesOf(sha, config.deploy.scripts), { env: fillEnv(config.deploy.env, vars), success: fill(config.deploy.success, vars), lock: true });
   await smoke(config, sha);
   console.log(green(bold(`\n✓ ${config.name} ${sha.slice(0, 7)} is live`)) + dim(` (${took(started)})`));
 }
@@ -316,7 +372,7 @@ function parseArgs(argv) {
 
 async function main() {
   const o = parseArgs(process.argv.slice(2));
-  const commands = ['check', 'status', 'follow', 'smoke', 'rollback', 'init', 'help'];
+  const commands = ['check', 'security', 'status', 'follow', 'smoke', 'rollback', 'init', 'help'];
   const command = commands.includes(o._[0]) ? o._.shift() : 'release';
   if (o.help || command === 'help') return console.log(HELP);
   if (o._.length > 1) stop(`too many arguments\n\n${HELP}`);
@@ -335,7 +391,15 @@ async function main() {
   const sha = parsed.out.trim();
   const config = await loadConfig(sha);
   if (command === 'release') return release(config, sha, o);
-  if (command === 'check') return check(config, sha, o);
+  if (command === 'check') {
+    if (!o.only) { // the commits that are not on origin yet, as far as this clone knows
+      const known = run('git', ['merge-base', `refs/remotes/origin/${config.branch}`, sha]);
+      scanSecrets(config, sha, known.code === 0 ? known.out.trim() : undefined);
+      await audit(config, sha);
+    }
+    return check(config, sha, o);
+  }
+  if (command === 'security') { scanSecrets(config, sha); return audit(config, sha); }
   if (command === 'status') return status(config);
   if (command === 'smoke') return smoke(config, sha);
   if (command === 'follow') {
@@ -346,7 +410,7 @@ async function main() {
   }
   if (!config.rollback) stop('no rollback script configured');
   if (!o.dryRun) await confirm(`Put the previous ${config.name} release back?`, o.yes);
-  await job(config, 'rollback', sha, stagesOf(sha, [config.rollback], o.dryRun ? ['--dry-run'] : []));
+  await job(config, 'rollback', sha, stagesOf(sha, [config.rollback], o.dryRun ? ['--dry-run'] : []), { lock: !o.dryRun });
   if (!o.dryRun) await smoke(config, sha);
 }
 

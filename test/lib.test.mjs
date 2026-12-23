@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { bundle, fill, parsePoll, sq, sshCommand, validateConfig } from '../lib.mjs';
+import { bundle, fill, parsePoll, sq, validateConfig } from '../lib.mjs';
 
 test('fill replaces placeholders, keeps shell variables and rejects typos', () => {
   assert.equal(fill('p={pg.port} ${HOME} {sha}', { 'pg.port': '5', sha: 'abc' }), 'p=5 ${HOME} abc');
@@ -46,9 +46,4 @@ test('parsePoll reads state and rejects a cut-off reply', () => {
 test('config mistakes are listed together', () => {
   assert.throws(() => validateConfig({ name: 'Bad Name', target: { type: 'gcloud' } }), (e) =>
     ['name', 'check.lanes', 'target.instance', 'deploy.scripts', 'deploy.success'].every((k) => e.message.includes(k)));
-});
-
-test('ssh and gcloud targets', () => {
-  assert.equal(sshCommand({ type: 'ssh', host: 'a@b', sudo: false }, 'ls')[1].at(-1), 'ls');
-  assert.ok(sshCommand({ type: 'gcloud', instance: 'i', zone: 'z', project: 'p' }, 'ls')[1].includes('--tunnel-through-iap'));
 });

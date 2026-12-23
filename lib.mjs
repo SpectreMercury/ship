@@ -1,5 +1,6 @@
 // Pure helpers: no processes, no network. Tested in test/lib.test.mjs.
 import { createHash } from 'node:crypto';
+import { targetErrors } from './targets.mjs';
 
 /** Quote a value for a POSIX shell. */
 export const sq = (v) => `'${String(v).replaceAll("'", `'\\''`)}'`;
@@ -22,40 +23,32 @@ export function validateConfig(c) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(c.name ?? '')) bad.push('name: lower-case letters, digits and dashes');
   if (!Object.keys(c.check?.lanes ?? {}).length) bad.push('check.lanes: at least one lane');
   for (const [n, lane] of Object.entries(c.check?.lanes ?? {})) if (!lane.run?.length) bad.push(`check.lanes.${n}.run: at least one command`);
-  const t = c.target ?? {};
-  if (t.type === 'gcloud') {
-    for (const k of ['instance', 'zone', 'project']) if (!t[k]) bad.push(`target.${k}`);
-  } else if (t.type === 'ssh') {
-    if (!t.host) bad.push('target.host');
-  } else bad.push('target.type: "gcloud" or "ssh"');
+  bad.push(...targetErrors(c.target));
+  if (![undefined, false, 'warn', 'block'].includes(c.security?.audit)) bad.push('security.audit: "warn", "block" or false');
   if (!c.deploy?.scripts?.length) bad.push('deploy.scripts: at least one file');
   if (!c.deploy?.success) bad.push('deploy.success: the exact line the last script prints when it is done');
   if (bad.length) throw new Error(`ship.config.mjs is not valid:\n  - ${bad.join('\n  - ')}`);
   return { branch: 'main', ...c };
 }
 
-/** The command and leading arguments that run one shell line on the server. */
-export function sshCommand(target, line) {
-  const remote = target.sudo === false ? line : `sudo bash -c ${sq(line)}`;
-  if (target.type === 'gcloud')
-    return ['gcloud', ['compute', 'ssh', target.instance, '--zone', target.zone, '--project', target.project,
-      ...(target.iap === false ? [] : ['--tunnel-through-iap']), '--quiet', '--command', remote]];
-  return ['ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15',
-    ...(target.port ? ['-p', String(target.port)] : []), target.host, remote]];
-}
+/** Exit code of a job that found the lock taken (EX_TEMPFAIL). */
+export const BUSY = 75;
 
 /**
  * One self-contained script that runs every stage in order and records the exit
- * code. Stages travel as base64 so their text needs no quoting.
+ * code. Stages travel as base64 so their text needs no quoting. With `lock`, a
+ * second job on the same lock file stops at once instead of running alongside.
  */
-export function bundle({ dir, stages, env = {} }) {
+export function bundle({ dir, stages, env = {}, lock }) {
   const head = Object.entries(env).map(([k, v]) => `${k}=${sq(v)}\n`).join('');
   const lines = ['#!/usr/bin/env bash', 'set -uo pipefail', `cd ${sq(dir)}`, 'rc=0'];
+  if (lock) lines.push(`exec 9>>${sq(lock)}`,
+    `flock -n 9 || { rc=${BUSY}; echo 'another deploy or rollback of this project is running on the server'; }`);
   stages.forEach(({ name, text, args = [] }, i) => {
     const file = `stage-${i}.sh`;
     const body = Buffer.from(head + text).toString('base64');
     lines.push(`if [ "$rc" = 0 ]; then echo ${sq(`▶ ${name}`)}`,
-      `  printf %s ${body} | base64 -d > ${file} && bash ${[`${dir}/${file}`, ...args].map(sq).join(' ')} </dev/null || rc=$?`, 'fi');
+      `  printf %s ${body} | base64 -d > ${file} && bash ${[`${dir}/${file}`, ...args].map(sq).join(' ')} </dev/null${lock ? ' 9>&-' : ''} || rc=$?`, 'fi');
   });
   lines.push('echo "$rc" > exit.tmp && mv exit.tmp exit', 'exit "$rc"', '');
   return lines.join('\n');

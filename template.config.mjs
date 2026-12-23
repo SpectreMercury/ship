@@ -26,8 +26,12 @@ export default {
     },
   },
 
-  // { type: 'ssh', host: 'user@server' }
-  // { type: 'gcloud', instance: '…', zone: '…', project: '…' }  (through IAP)
+  // Any server:    { type: 'ssh', host: 'user@server' }
+  // AWS:           { type: 'aws', instance: 'i-…', user: 'ubuntu', region: '…' }
+  // Google Cloud:  { type: 'gcp', instance: '…', zone: '…', project: '…' }
+  // Azure:         { type: 'azure', instance: '…', resourceGroup: '…' }
+  // Alibaba Cloud: { type: 'aliyun', instance: 'i-…', region: '…', user: 'root' }
+  // Tencent Cloud: { type: 'tencent', instance: 'ins-…', region: '…', user: 'ubuntu' }
   target: { type: 'ssh', host: 'user@server' },
 
   deploy: {
@@ -39,6 +43,10 @@ export default {
     // Written by the deploy script with the live commit; used by `ship status`.
     deployedShaFile: '/var/lib/my-project/deployed-sha',
   },
+
+  // Secrets in unpushed commits always stop a release. Vulnerable dependencies
+  // only warn, unless audit is 'block' (or false to turn the scan off).
+  security: { audit: 'warn' },
 
   // Optional scripts, also run on the server.
   // smoke: 'ops/smoke.sh',

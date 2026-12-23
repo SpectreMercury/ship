@@ -4,7 +4,14 @@
   "private": true,
   "description": "Check a commit locally, push it and deploy it to your own server, without CI minutes",
   "type": "module",
-  "bin": { "ship": "ship.mjs" },
-  "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test test/*.test.mjs" }
+  "bin": {
+    "ship": "ship.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
 }
